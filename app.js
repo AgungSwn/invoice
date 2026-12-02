@@ -624,7 +624,8 @@ function kumpulkan() {
     bank: R[0] ? R[0].bank : '', noRek: R[0] ? R[0].noRek : '', namaRek: R[0] ? R[0].namaRek : '',
     rekening: R.map(r => ({bank: r.bank, noRek: r.noRek, namaRek: r.namaRek})), rekeningIds: R.map(r => r.id),
     catatan: cat, bayar: bayar,
-    ttdNama: g ? g.nama : '', ttdId: g ? g.id : '', stempel: pilih.stempel, status: statusBayar
+    ttdNama: g ? g.nama : '', ttdId: g ? g.id : '', stempel: pilih.stempel, status: statusBayar,
+    pelangganId: pelangganId, simpanPelanggan: $('simpanKePlg').checked
   };
 }
 $('simpan').onclick = () => {
@@ -635,7 +636,11 @@ $('simpan').onclick = () => {
   if (!ada) return pesan('Simpan hanya berjalan di Web App Apps Script.', true);
   $('simpan').disabled = true; pesan('Menyimpan...');
   google.script.run
-    .withSuccessHandler(r => { $('simpan').disabled = false; $('nomor').value = r.nomor; render(); pesan('Tersimpan: ' + r.nomor); })
+    .withSuccessHandler(r => {
+      $('simpan').disabled = false; $('nomor').value = r.nomor; render();
+      if (r.pelanggan) { pelangganId = r.pelanggan.id; masukkanPlg(r.pelanggan); muatPelanggan(); }
+      pesan('Tersimpan: ' + r.nomor + (r.pelanggan ? ' (pelanggan ' + r.pelanggan.nama + ' tercatat)' : ''));
+    })
     .withFailureHandler(e => { $('simpan').disabled = false; pesan('Gagal menyimpan: ' + e.message, true); })
     .simpanInvoice(d);
 };
@@ -653,7 +658,7 @@ function nomorBaru() {
   google.script.run.withSuccessHandler(n => { $('nomor').value = n; render(); }).nomorBerikutnya();
 }
 $('baru').onclick = () => {
-  items = [{u:'', q:1, h:0}]; $('kepada').value = ''; $('diskon').value = 0; $('nomor').value = ''; statusBayar = ''; syncStatus();
+  items = [{u:'', q:1, h:0}]; $('kepada').value = ''; pelangganId = ''; $('diskon').value = 0; $('nomor').value = ''; statusBayar = ''; syncStatus();
   pilihBawaan(); isiPilihanInvoice(); $('catatan').value = bersihCatatan(S.catatan);
   $('tanggal').value = hariIni(); gambarItem(); render(); nomorBaru(); pesan(''); bukaTab('invoice');
 };
@@ -683,7 +688,7 @@ $('dlgIsi').addEventListener('click', e => {
     if (gg) pilih.ttd = gg.id;
     if (typeof d.stempel === 'boolean') pilih.stempel = d.stempel;
     $('nomor').value = d.nomor; $('tanggal').value = d.tanggal;
-    $('kepada').value = d.kepada || ''; items = d.items && d.items.length ? d.items : [{u:'', q:1, h:0}];
+    $('kepada').value = d.kepada || ''; pelangganId = d.pelangganId || ''; items = d.items && d.items.length ? d.items : [{u:'', q:1, h:0}];
     $('diskon').value = d.diskon || 0; $('tipe').value = d.tipe || 'persen';
     $('catatan').value = bersihCatatan(d.catatan || ((d.bank || d.noRek || d.namaRek) ? '' : (d.bayar || '')));
     statusBayar = d.status || ''; syncStatus();
@@ -808,6 +813,136 @@ $('status').addEventListener('click', e => {
   fr.readAsDataURL(pdfTerakhir.blob);
 });
 
+/* ================= Database pelanggan ================= */
+const KUNCI_PLG = 'invoice_pelanggan';
+let P = [];
+try { P = JSON.parse(localStorage.getItem(KUNCI_PLG) || '[]'); } catch (e) { P = []; }
+let pelangganId = '';
+let idEdit = '';
+function cacheP() { try { localStorage.setItem(KUNCI_PLG, JSON.stringify(P)); } catch (e) {} }
+function masukkanPlg(o) {
+  const i = P.findIndex(x => x.id === o.id);
+  if (i === -1) P.push(Object.assign({jumlah: 0, total: 0, terakhir: ''}, o));
+  else P[i] = Object.assign({}, P[i], o);
+  cacheP(); gambarPlg();
+}
+function muatPelanggan() {
+  if (!ada) { gambarPlg(); return; }
+  google.script.run
+    .withSuccessHandler(list => { P = list || []; cacheP(); gambarPlg(); })
+    .withFailureHandler(e => infoSet('Gagal memuat pelanggan: ' + e.message, true))
+    .daftarPelanggan();
+}
+function cariPlg(q) {
+  const kata = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  return P.filter(p => {
+    const teks = [p.nama, p.alamat, p.hp, p.catatan].join(' ').toLowerCase();
+    const angka = teks.replace(/[^0-9]/g, '');
+    return kata.every(k => teks.indexOf(k) !== -1 || (/^[0-9]+$/.test(k) && angka.indexOf(k) !== -1));
+  });
+}
+const tglPendek = iso => iso ? new Date(iso + 'T00:00:00').toLocaleDateString('id-ID', {day: 'numeric', month: 'short', year: 'numeric'}) : '';
+const satuBaris = t => String(t || '').split('\n').map(x => x.trim()).filter(Boolean).join(', ');
+function linkWa(hp) {
+  let d = String(hp || '').replace(/[^0-9]/g, '');
+  if (!d) return '';
+  if (d.charAt(0) === '0') d = '62' + d.slice(1);
+  else if (d.charAt(0) === '8') d = '62' + d;
+  return 'https://wa.me/' + d;
+}
+function gambarPlg() {
+  const daftar = cariPlg($('cariPlg').value).sort((a, b) => (b.terakhir || '').localeCompare(a.terakhir || '') || a.nama.localeCompare(b.nama, 'id'));
+  $('jumlahPlg').textContent = P.length ? (daftar.length === P.length ? P.length + ' pelanggan' : daftar.length + ' dari ' + P.length + ' pelanggan') : '';
+  $('daftarPlg').innerHTML = daftar.length ? daftar.map(p => `
+    <div class="plg" data-plg="${esc(p.id)}">
+      <b>${esc(p.nama)}</b>
+      ${p.alamat ? `<small>${esc(satuBaris(p.alamat))}</small>` : ''}
+      ${p.hp ? `<small>HP/WA ${esc(p.hp)}</small>` : ''}
+      ${p.catatan ? `<small>${esc(p.catatan)}</small>` : ''}
+      ${p.jumlah ? `<span class="stat">${p.jumlah} invoice &middot; ${rp(p.total)}${p.terakhir ? ' &middot; terakhir ' + tglPendek(p.terakhir) : ''}</span>` : ''}
+      <div class="plg-aksi">
+        <button type="button" class="btn kecil" data-plg-aksi="pakai">Pakai di invoice</button>
+        <button type="button" class="btn sekunder kecil" data-plg-aksi="ubah">Ubah</button>
+        ${p.hp ? `<a class="btn sekunder kecil" href="${esc(linkWa(p.hp))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+      </div>
+    </div>`).join('')
+    : '<div class="kosong-info">' + (P.length ? 'Tidak ada pelanggan yang cocok.' : 'Belum ada pelanggan. Simpan invoice atau ketuk + Tambah.') + '</div>';
+}
+function pakaiPelanggan(p) {
+  $('kepada').value = p.nama + (p.alamat ? '\n' + p.alamat : '');
+  pelangganId = p.id;
+  render();
+}
+function bukaEditor(p) {
+  idEdit = p ? p.id : '';
+  $('judulPlg').textContent = p ? 'Ubah pelanggan' : 'Pelanggan baru';
+  $('plgNama').value = p ? p.nama : '';
+  $('plgAlamat').value = p ? p.alamat : '';
+  $('plgHp').value = p ? p.hp : '';
+  $('plgCatatan').value = p ? p.catatan : '';
+  $('hapusPlg').hidden = !p;
+  $('editorPlg').hidden = false;
+  $('editorPlg').scrollIntoView({block: 'nearest'});
+  $('plgNama').focus();
+}
+function tutupEditor() { $('editorPlg').hidden = true; idEdit = ''; }
+$('tambahPlg').onclick = () => bukaEditor(null);
+$('batalPlg').onclick = tutupEditor;
+$('cariPlg').addEventListener('input', gambarPlg);
+$('simpanPlg').onclick = () => {
+  const o = {id: idEdit, nama: $('plgNama').value.trim(), alamat: $('plgAlamat').value.trim(), hp: $('plgHp').value.trim(), catatan: $('plgCatatan').value.trim()};
+  if (!o.nama) { infoSet('Isi nama pelanggan dulu.', true); $('plgNama').focus(); return; }
+  const kembar = P.find(x => x.id !== o.id && normal(x.nama) === normal(o.nama));
+  if (kembar && !confirm('Sudah ada pelanggan bernama ' + kembar.nama + '. Tetap simpan sebagai pelanggan terpisah?')) return;
+  if (!ada) { if (!o.id) o.id = uid(); masukkanPlg(o); tutupEditor(); infoSet('Tersimpan di perangkat ini.'); return; }
+  $('simpanPlg').disabled = true; infoSet('Menyimpan pelanggan...');
+  google.script.run
+    .withSuccessHandler(hasil => { $('simpanPlg').disabled = false; masukkanPlg(hasil); tutupEditor(); infoSet('Pelanggan tersimpan.'); })
+    .withFailureHandler(e => { $('simpanPlg').disabled = false; infoSet('Gagal menyimpan: ' + e.message, true); })
+    .simpanPelanggan(o);
+};
+$('hapusPlg').onclick = () => {
+  const p = P.find(x => x.id === idEdit); if (!p) return;
+  if (!confirm('Hapus pelanggan ' + p.nama + '? Riwayat invoice-nya tidak ikut terhapus.')) return;
+  const selesai = () => { P = P.filter(x => x.id !== p.id); if (pelangganId === p.id) pelangganId = ''; cacheP(); tutupEditor(); gambarPlg(); infoSet('Pelanggan dihapus.'); };
+  if (!ada) return selesai();
+  google.script.run.withSuccessHandler(selesai).withFailureHandler(e => infoSet('Gagal menghapus: ' + e.message, true)).hapusPelanggan(p.id);
+};
+$('daftarPlg').addEventListener('click', e => {
+  const b = e.target.closest('[data-plg-aksi]'); if (!b) return;
+  const p = P.find(x => x.id === b.closest('[data-plg]').dataset.plg); if (!p) return;
+  if (b.dataset.plgAksi === 'pakai') { pakaiPelanggan(p); bukaTab('invoice'); pesan('Pelanggan dipilih: ' + p.nama); }
+  else bukaEditor(p);
+});
+
+/* Saran pelanggan di kolom Kepada */
+function tampilSaran() {
+  const q = $('cariKepada').value.trim();
+  const ql = q.toLowerCase();
+  const skor = p => (p.nama.toLowerCase().indexOf(ql) === 0 ? 0 : p.nama.toLowerCase().indexOf(ql) !== -1 ? 1 : 2);
+  const hasil = (q ? cariPlg(q).sort((a, b) => skor(a) - skor(b) || a.nama.localeCompare(b.nama, 'id')) : P.slice().sort((a, b) => (b.terakhir || '').localeCompare(a.terakhir || ''))).slice(0, 8);
+  $('saranPlg').innerHTML = hasil.length
+    ? hasil.map(p => `<button type="button" data-saran="${esc(p.id)}">${esc(p.nama)}<small>${esc([satuBaris(p.alamat), p.hp].filter(Boolean).join(' - ')) || '&nbsp;'}</small></button>`).join('')
+    : '<p>' + (P.length ? 'Tidak ditemukan. Ketik langsung di kolom di bawah.' : 'Belum ada data pelanggan.') + '</p>';
+  $('saranPlg').hidden = false;
+}
+$('cariKepada').addEventListener('input', tampilSaran);
+$('cariKepada').addEventListener('focus', tampilSaran);
+$('cariKepada').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); const b = $('saranPlg').querySelector('[data-saran]'); if (b) b.click(); }
+  if (e.key === 'Escape') $('saranPlg').hidden = true;
+});
+$('saranPlg').addEventListener('click', e => {
+  const b = e.target.closest('[data-saran]'); if (!b) return;
+  const p = P.find(x => x.id === b.dataset.saran); if (!p) return;
+  pakaiPelanggan(p); $('cariKepada').value = ''; $('saranPlg').hidden = true;
+});
+document.addEventListener('click', e => { if (!e.target.closest('.cari-wrap')) $('saranPlg').hidden = true; });
+$('kepada').addEventListener('input', () => {
+  const p = P.find(x => x.id === pelangganId);
+  if (p && normal($('kepada').value.split('\n')[0]) !== normal(p.nama)) pelangganId = '';
+});
+
 /* ================= Mulai ================= */
 pilihBawaan();
 $('tanggal').value = hariIni();
@@ -817,5 +952,6 @@ if (S.diubah === 1) simpanS(); // hasil pindahan dari versi lama
 nomorBaru();
 if (ada) google.script.run.withSuccessHandler(u => { urlApp = u || ''; render(); }).urlApp();
 sinkronServer();
+gambarPlg(); muatPelanggan();
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
 setTimeout(() => siapPdf().catch(() => {}), 1500);
