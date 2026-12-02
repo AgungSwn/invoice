@@ -395,16 +395,17 @@ function gambarItem() {
     <div class="item">
       <input class="uraian" data-i="${i}" data-f="u" placeholder="Uraian barang atau jasa" value="${esc(it.u)}" aria-label="Uraian item ${i + 1}">
       <input data-i="${i}" data-f="q" type="number" min="0" step="any" value="${it.q}" inputmode="decimal" aria-label="Jumlah">
+      <input data-i="${i}" data-f="s" list="daftarSatuan" value="${esc(it.s || '')}" placeholder="Satuan" autocomplete="off" aria-label="Satuan">
       <input data-i="${i}" data-f="h" type="number" min="0" step="any" value="${it.h || ''}" placeholder="Harga satuan" inputmode="decimal" aria-label="Harga satuan">
-      <span></span>
-      <span class="jml">Jumlah <b>${rp((it.q || 0) * (it.h || 0))}</b></span>
       <button type="button" class="hapus" data-hapus="${i}" aria-label="Hapus item ${i + 1}">${IKON_HAPUS}</button>
+      <span class="jml">Jumlah <b>${rp((it.q || 0) * (it.h || 0))}</b></span>
     </div>`).join('');
 }
 $('daftar').addEventListener('input', e => {
   const i = e.target.dataset.i, k = e.target.dataset.f;
   if (i == null) return;
-  items[i][k] = (k === 'u') ? e.target.value : parseFloat(e.target.value) || 0;
+  items[i][k] = (k === 'u' || k === 's') ? e.target.value : parseFloat(e.target.value) || 0;
+  if (k === 'u') saranBarang(e.target);
   e.target.closest('.item').querySelector('.jml b').textContent = rp((items[i].q || 0) * (items[i].h || 0));
   render();
 });
@@ -416,7 +417,7 @@ $('daftar').addEventListener('click', e => {
   gambarItem(); render();
 });
 $('tambah').onclick = () => {
-  items.push({u:'', q:1, h:0}); gambarItem(); render();
+  items.push({u:'', q:1, h:0, s:''}); gambarItem(); render();
   const x = $('daftar').querySelectorAll('.uraian'); x[x.length - 1].focus();
 };
 
@@ -503,16 +504,17 @@ function render() {
   const t = tokoTerpilih(), R = rekTerpilih(), g = ttdTerpilih();
   const baris = items.filter(it => it.u || it.h);
   const qty = q => String(q).replace('.', ',');
+  const qs = it => qty(it.q) + (it.s ? ' ' + esc(it.s) : '');
 
   let tabel;
   if (hp) {
     const isi = baris.length
-      ? baris.map(it => `<tr><td><div class="u">${esc(it.u) || '-'}</div><div class="qh">${qty(it.q)} &times; ${rp(it.h)}</div></td><td class="n">${rp((it.q || 0) * (it.h || 0))}</td></tr>`).join('')
+      ? baris.map(it => `<tr><td><div class="u">${esc(it.u) || '-'}</div><div class="qh">${qs(it)} &times; ${rp(it.h)}</div></td><td class="n">${rp((it.q || 0) * (it.h || 0))}</td></tr>`).join('')
       : `<tr><td colspan="2" class="kosong">Belum ada item</td></tr>`;
     tabel = `<table><thead><tr><th>Uraian</th><th class="n">Jumlah</th></tr></thead><tbody>${isi}</tbody></table>`;
   } else {
     const isi = baris.length
-      ? baris.map(it => `<tr><td>${esc(it.u)}</td><td class="n">${qty(it.q)}</td><td class="n">${rp(it.h)}</td><td class="n">${rp((it.q || 0) * (it.h || 0))}</td></tr>`).join('')
+      ? baris.map(it => `<tr><td>${esc(it.u)}</td><td class="n">${qs(it)}</td><td class="n">${rp(it.h)}</td><td class="n">${rp((it.q || 0) * (it.h || 0))}</td></tr>`).join('')
       : `<tr><td colspan="4" class="kosong">Belum ada item</td></tr>`;
     tabel = `<table><thead><tr><th>Uraian</th><th class="n">Jml</th><th class="n">Harga</th><th class="n">Jumlah</th></tr></thead><tbody>${isi}</tbody></table>`;
   }
@@ -625,7 +627,7 @@ function kumpulkan() {
     rekening: R.map(r => ({bank: r.bank, noRek: r.noRek, namaRek: r.namaRek})), rekeningIds: R.map(r => r.id),
     catatan: cat, bayar: bayar,
     ttdNama: g ? g.nama : '', ttdId: g ? g.id : '', stempel: pilih.stempel, status: statusBayar,
-    pelangganId: pelangganId, simpanPelanggan: $('simpanKePlg').checked
+    pelangganId: pelangganId, simpanPelanggan: $('simpanKePlg').checked, simpanBarang: $('simpanKeBrg').checked
   };
 }
 $('simpan').onclick = () => {
@@ -639,6 +641,7 @@ $('simpan').onclick = () => {
     .withSuccessHandler(r => {
       $('simpan').disabled = false; $('nomor').value = r.nomor; render();
       if (r.pelanggan) { pelangganId = r.pelanggan.id; masukkanPlg(r.pelanggan); muatPelanggan(); }
+      if (d.simpanBarang) muatBarang();
       pesan('Tersimpan: ' + r.nomor + (r.pelanggan ? ' (pelanggan ' + r.pelanggan.nama + ' tercatat)' : ''));
     })
     .withFailureHandler(e => { $('simpan').disabled = false; pesan('Gagal menyimpan: ' + e.message, true); })
@@ -943,6 +946,134 @@ $('kepada').addEventListener('input', () => {
   if (p && normal($('kepada').value.split('\n')[0]) !== normal(p.nama)) pelangganId = '';
 });
 
+/* ================= Database barang & harga ================= */
+const KUNCI_BRG = 'invoice_barang';
+let B = [];
+try { B = JSON.parse(localStorage.getItem(KUNCI_BRG) || '[]'); } catch (e) { B = []; }
+let idEditBrg = '', kategoriAktif = '';
+function cacheB() { try { localStorage.setItem(KUNCI_BRG, JSON.stringify(B)); } catch (e) {} }
+function masukkanBrg(o) {
+  const i = B.findIndex(x => x.id === o.id);
+  if (i === -1) B.push(o); else B[i] = o;
+  cacheB(); gambarBrg();
+}
+function muatBarang() {
+  if (!ada) { gambarBrg(); return; }
+  google.script.run
+    .withSuccessHandler(list => { B = list || []; cacheB(); gambarBrg(); })
+    .withFailureHandler(e => infoSet('Gagal memuat barang: ' + e.message, true))
+    .daftarBarang();
+}
+function cariBrg(q) {
+  const kata = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+  return B.filter(b => { const t = [b.nama, b.kategori, b.satuan].join(' ').toLowerCase(); return kata.every(k => t.indexOf(k) !== -1); });
+}
+const hargaTeks = b => rp(b.harga) + (b.satuan ? ' / ' + esc(b.satuan) : '');
+function gambarBrg() {
+  const kat = Array.from(new Set(B.map(b => (b.kategori || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'id'));
+  if (kategoriAktif && kat.indexOf(kategoriAktif) === -1) kategoriAktif = '';
+  $('daftarKategori').innerHTML = kat.map(k => `<option value="${esc(k)}">`).join('');
+  $('chipKategori').innerHTML = kat.length ? ['', ...kat].map(k => `<button type="button" data-kat="${esc(k)}" aria-pressed="${k === kategoriAktif}">${k ? esc(k) : 'Semua'}</button>`).join('') : '';
+  const daftar = cariBrg($('cariBrg').value).filter(b => !kategoriAktif || b.kategori === kategoriAktif).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+  $('jumlahBrg').textContent = B.length ? (daftar.length === B.length ? B.length + ' barang' : daftar.length + ' dari ' + B.length + ' barang') : '';
+  $('daftarBrg').innerHTML = daftar.length ? daftar.map(b => `
+    <div class="plg" data-brg-id="${esc(b.id)}">
+      <span class="harga">${hargaTeks(b)}</span>
+      <b>${esc(b.nama)}</b>
+      ${b.kategori ? `<small>${esc(b.kategori)}</small>` : ''}
+      ${b.catatan ? `<small>${esc(b.catatan)}</small>` : ''}
+      <div class="plg-aksi">
+        <button type="button" class="btn kecil" data-brg-aksi="pakai">Tambah ke invoice</button>
+        <button type="button" class="btn sekunder kecil" data-brg-aksi="ubah">Ubah</button>
+      </div>
+    </div>`).join('')
+    : '<div class="kosong-info">' + (B.length ? 'Tidak ada barang yang cocok.' : 'Belum ada barang. Barang otomatis masuk ke sini saat invoice disimpan, atau ketuk + Tambah.') + '</div>';
+}
+function bukaEditorBrg(b) {
+  idEditBrg = b ? b.id : '';
+  $('judulBrg').textContent = b ? 'Ubah barang' : 'Barang baru';
+  $('brgNama').value = b ? b.nama : '';
+  $('brgHarga').value = b && b.harga ? b.harga : '';
+  $('brgSatuan').value = b ? b.satuan : '';
+  $('brgKategori').value = b ? b.kategori : (kategoriAktif || '');
+  $('brgCatatan').value = b ? b.catatan : '';
+  $('hapusBrg').hidden = !b;
+  $('editorBrg').hidden = false;
+  $('editorBrg').scrollIntoView({block: 'nearest'});
+  $('brgNama').focus();
+}
+function tutupEditorBrg() { $('editorBrg').hidden = true; idEditBrg = ''; }
+$('tambahBrg').onclick = () => bukaEditorBrg(null);
+$('batalBrg').onclick = tutupEditorBrg;
+$('cariBrg').addEventListener('input', gambarBrg);
+$('chipKategori').addEventListener('click', e => { const c = e.target.closest('[data-kat]'); if (!c) return; kategoriAktif = c.dataset.kat; gambarBrg(); });
+$('simpanBrg').onclick = () => {
+  const o = {id: idEditBrg, nama: $('brgNama').value.trim(), harga: parseFloat($('brgHarga').value) || 0, satuan: $('brgSatuan').value.trim(), kategori: $('brgKategori').value.trim(), catatan: $('brgCatatan').value.trim()};
+  if (!o.nama) { infoSet('Isi nama barang dulu.', true); $('brgNama').focus(); return; }
+  const kembar = B.find(x => x.id !== o.id && normal(x.nama) === normal(o.nama));
+  if (kembar && !confirm('Barang ' + kembar.nama + ' sudah ada. Tetap simpan sebagai barang terpisah?')) return;
+  if (!ada) { if (!o.id) o.id = uid(); masukkanBrg(o); tutupEditorBrg(); infoSet('Tersimpan di perangkat ini.'); return; }
+  $('simpanBrg').disabled = true; infoSet('Menyimpan barang...');
+  google.script.run
+    .withSuccessHandler(hasil => { $('simpanBrg').disabled = false; masukkanBrg(hasil); tutupEditorBrg(); infoSet('Barang tersimpan.'); })
+    .withFailureHandler(e => { $('simpanBrg').disabled = false; infoSet('Gagal menyimpan: ' + e.message, true); })
+    .simpanBarang(o);
+};
+$('hapusBrg').onclick = () => {
+  const b = B.find(x => x.id === idEditBrg); if (!b) return;
+  if (!confirm('Hapus barang ' + b.nama + '?')) return;
+  const selesai = () => { B = B.filter(x => x.id !== b.id); cacheB(); tutupEditorBrg(); gambarBrg(); infoSet('Barang dihapus.'); };
+  if (!ada) return selesai();
+  google.script.run.withSuccessHandler(selesai).withFailureHandler(e => infoSet('Gagal menghapus: ' + e.message, true)).hapusBarang(b.id);
+};
+function isiItemDariBarang(i, b) {
+  items[i] = {u: b.nama, q: items[i] && items[i].q ? items[i].q : 1, h: b.harga, s: b.satuan || ''};
+  gambarItem(); render();
+}
+$('daftarBrg').addEventListener('click', e => {
+  const t = e.target.closest('[data-brg-aksi]'); if (!t) return;
+  const b = B.find(x => x.id === t.closest('[data-brg-id]').dataset.brgId); if (!b) return;
+  if (t.dataset.brgAksi === 'ubah') return bukaEditorBrg(b);
+  const akhir = items[items.length - 1];
+  const i = (akhir && !akhir.u && !akhir.h) ? items.length - 1 : items.push({u: '', q: 1, h: 0, s: ''}) - 1;
+  isiItemDariBarang(i, b);
+  bukaTab('invoice');
+  pesan(b.nama + ' ditambahkan ke invoice.');
+  const q = $('daftar').querySelectorAll('[data-f=q]')[i]; if (q) q.focus();
+});
+
+/* Saran barang saat mengetik uraian item */
+function tutupSaranBrg() { const x = $('saranBrg'); if (x) x.remove(); }
+function saranBarang(input) {
+  const q = input.value.trim();
+  if (!q || !B.length) return tutupSaranBrg();
+  const ql = q.toLowerCase();
+  const skor = b => (b.nama.toLowerCase().indexOf(ql) === 0 ? 0 : b.nama.toLowerCase().indexOf(ql) !== -1 ? 1 : 2);
+  const hasil = cariBrg(q).sort((a, b) => skor(a) - skor(b) || a.nama.localeCompare(b.nama, 'id')).slice(0, 8);
+  if (!hasil.length || (hasil.length === 1 && hasil[0].nama === q)) return tutupSaranBrg();
+  let box = $('saranBrg');
+  if (!box) { box = document.createElement('div'); box.id = 'saranBrg'; box.className = 'saran'; }
+  input.closest('.item').appendChild(box);
+  box.style.top = (input.offsetTop + input.offsetHeight) + 'px';
+  box.dataset.i = input.dataset.i;
+  box.innerHTML = hasil.map(b => `<button type="button" data-pilih-brg="${esc(b.id)}">${esc(b.nama)}<small>${hargaTeks(b)}${b.kategori ? ' - ' + esc(b.kategori) : ''}</small></button>`).join('');
+}
+$('daftar').addEventListener('click', e => {
+  const t = e.target.closest('[data-pilih-brg]'); if (!t) return;
+  const i = +$('saranBrg').dataset.i;
+  const b = B.find(x => x.id === t.dataset.pilihBrg); if (!b) return;
+  tutupSaranBrg(); isiItemDariBarang(i, b);
+  const q = $('daftar').querySelectorAll('[data-f=q]')[i]; if (q) { q.focus(); q.select(); }
+});
+$('daftar').addEventListener('keydown', e => {
+  if (e.target.dataset.f !== 'u') return;
+  const box = $('saranBrg');
+  if (e.key === 'Enter' && box) { e.preventDefault(); const b = box.querySelector('[data-pilih-brg]'); if (b) b.click(); }
+  if (e.key === 'Escape') tutupSaranBrg();
+});
+$('daftar').addEventListener('focusin', e => { if (e.target.dataset.f === 'u') saranBarang(e.target); });
+document.addEventListener('click', e => { if (!e.target.closest('#saranBrg') && !(e.target.dataset && e.target.dataset.f === 'u')) tutupSaranBrg(); });
+
 /* ================= Mulai ================= */
 pilihBawaan();
 $('tanggal').value = hariIni();
@@ -953,5 +1084,6 @@ nomorBaru();
 if (ada) google.script.run.withSuccessHandler(u => { urlApp = u || ''; render(); }).urlApp();
 sinkronServer();
 gambarPlg(); muatPelanggan();
+gambarBrg(); muatBarang();
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
 setTimeout(() => siapPdf().catch(() => {}), 1500);
