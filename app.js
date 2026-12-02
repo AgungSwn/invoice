@@ -399,6 +399,7 @@ function gambarItem() {
       <input data-i="${i}" data-f="h" type="number" min="0" step="any" value="${it.h || ''}" placeholder="Harga satuan" inputmode="decimal" aria-label="Harga satuan">
       <button type="button" class="hapus" data-hapus="${i}" aria-label="Hapus item ${i + 1}">${IKON_HAPUS}</button>
       <span class="jml">Jumlah <b>${rp((it.q || 0) * (it.h || 0))}</b></span>
+      <div class="rh-slot" data-rh="${i}"></div>
     </div>`).join('');
 }
 $('daftar').addEventListener('input', e => {
@@ -578,6 +579,7 @@ function render() {
       </div>
     </div>`;
   fit();
+  perbaruiRiwayatHarga();
 }
 function fit() {
   const k = $('kertas'), sk = $('skala'), st = $('stage');
@@ -632,6 +634,8 @@ function kumpulkan() {
 }
 $('simpan').onclick = () => {
   const d = kumpulkan();
+  const beda = itemHargaBeda();
+  if (beda.length && !confirm('Peringatan harga untuk ' + d.kepada.split('\n')[0] + ':\n\n' + beda.map(x => '- ' + x.it.u + ': sekarang ' + rp(x.it.h) + ', terakhir ' + rp(x.lalu.harga) + ' (' + tglPendek(x.lalu.tanggal) + ')').join('\n') + '\n\nTetap simpan dengan harga sekarang?')) return;
   if (!d.toko) { bukaTab('toko'); return pesan('Isi nama toko dulu di tab Toko.', true); }
   if (!d.kepada) return pesan('Isi kolom Kepada dulu.', true);
   if (!d.items.length) return pesan('Tambahkan minimal satu item.', true);
@@ -642,6 +646,7 @@ $('simpan').onclick = () => {
       $('simpan').disabled = false; $('nomor').value = r.nomor; render();
       if (r.pelanggan) { pelangganId = r.pelanggan.id; masukkanPlg(r.pelanggan); muatPelanggan(); }
       if (d.simpanBarang) muatBarang();
+      delete HR[normal(d.kepada.split('\n')[0])]; cekRiwayatHarga(true);
       pesan('Tersimpan: ' + r.nomor + (r.pelanggan ? ' (pelanggan ' + r.pelanggan.nama + ' tercatat)' : ''));
     })
     .withFailureHandler(e => { $('simpan').disabled = false; pesan('Gagal menyimpan: ' + e.message, true); })
@@ -695,7 +700,7 @@ $('dlgIsi').addEventListener('click', e => {
     $('diskon').value = d.diskon || 0; $('tipe').value = d.tipe || 'persen';
     $('catatan').value = bersihCatatan(d.catatan || ((d.bank || d.noRek || d.namaRek) ? '' : (d.bayar || '')));
     statusBayar = d.status || ''; syncStatus();
-    isiPilihanInvoice(); gambarItem(); render(); $('dlg').close(); bukaTab('invoice'); pesan('Membuka ' + d.nomor);
+    isiPilihanInvoice(); gambarItem(); render(); cekRiwayatHarga(true); $('dlg').close(); bukaTab('invoice'); pesan('Membuka ' + d.nomor);
   }).bukaInvoice(b.dataset.no);
 });
 $('tutup').onclick = () => $('dlg').close();
@@ -875,6 +880,7 @@ function pakaiPelanggan(p) {
   $('kepada').value = p.nama + (p.alamat ? '\n' + p.alamat : '');
   pelangganId = p.id;
   render();
+  cekRiwayatHarga(true);
 }
 function bukaEditor(p) {
   idEdit = p ? p.id : '';
@@ -1073,6 +1079,82 @@ $('daftar').addEventListener('keydown', e => {
 });
 $('daftar').addEventListener('focusin', e => { if (e.target.dataset.f === 'u') saranBarang(e.target); });
 document.addEventListener('click', e => { if (!e.target.closest('#saranBrg') && !(e.target.dataset && e.target.dataset.f === 'u')) tutupSaranBrg(); });
+
+/* ================= Pengingat riwayat harga ke pelanggan yang sama ================= */
+const HR = {};
+let timerHR = null;
+const kunciPelanggan = () => normal($('kepada').value.split('\n')[0]);
+const HRaktif = () => HR[kunciPelanggan()] || null;
+function cekRiwayatHarga(segera) {
+  clearTimeout(timerHR);
+  timerHR = setTimeout(() => {
+    const k = kunciPelanggan();
+    if (!k || !ada) { perbaruiRiwayatHarga(); return; }
+    if (HR[k]) { perbaruiRiwayatHarga(); return; }
+    const nama = $('kepada').value.split('\n')[0].trim();
+    google.script.run
+      .withSuccessHandler(h => { HR[k] = h || {nomor: [], items: {}}; if (kunciPelanggan() === k) perbaruiRiwayatHarga(); })
+      .withFailureHandler(() => {})
+      .riwayatHargaPelanggan(nama);
+  }, segera ? 0 : 700);
+}
+$('kepada').addEventListener('input', () => cekRiwayatHarga(false));
+function riwayatItem(it) {
+  const h = HRaktif();
+  if (!h || !it || !String(it.u || '').trim()) return [];
+  const sekarang = $('nomor').value.trim();
+  return (h.items[normal(it.u)] || []).filter(x => x.nomor !== sekarang);
+}
+function itemHargaBeda() {
+  return items.map(it => ({it: it, lalu: riwayatItem(it)[0]}))
+    .filter(x => x.lalu && x.it.h && x.lalu.harga && Math.round(x.it.h) !== Math.round(x.lalu.harga));
+}
+function catatanHarga(i) {
+  const it = items[i], list = riwayatItem(it);
+  if (!list.length) return '';
+  const lalu = list[0];
+  const sat = lalu.s ? ' / ' + esc(lalu.s) : '';
+  const kapan = tglPendek(lalu.tanggal);
+  let kelas, isi, tombol = '';
+  if (!it.h) {
+    kelas = 'info';
+    isi = `Terakhir ke pelanggan ini: <b>${rp(lalu.harga)}${sat}</b> (${kapan}).`;
+    tombol = `<button type="button" class="btn sekunder kecil" data-harga-lama="${i}" data-nilai="${lalu.harga}">Pakai ${rp(lalu.harga)}</button>`;
+  } else if (Math.round(it.h) !== Math.round(lalu.harga)) {
+    const selisih = it.h - lalu.harga;
+    kelas = 'beda';
+    isi = `<b>Harga beda dari sebelumnya.</b> Terakhir ke pelanggan ini <b>${rp(lalu.harga)}${sat}</b> (${kapan}, ${esc(lalu.nomor)}). Sekarang ${selisih > 0 ? 'lebih mahal' : 'lebih murah'} <b>${rp(Math.abs(selisih))}</b>.`;
+    tombol = `<button type="button" class="btn sekunder kecil" data-harga-lama="${i}" data-nilai="${lalu.harga}">Pakai harga lama ${rp(lalu.harga)}</button>`;
+  } else {
+    kelas = 'sama';
+    isi = `Sama dengan harga terakhir ke pelanggan ini (${kapan}).`;
+  }
+  const rinci = list.length > 1
+    ? `<details><summary>Riwayat harga (${list.length}x)</summary><ul>${list.slice(0, 5).map(x => `<li>${tglPendek(x.tanggal)}: ${rp(x.harga)}${x.s ? ' / ' + esc(x.s) : ''}, ${String(x.q).replace('.', ',')} ${esc(x.s)} (${esc(x.nomor)})</li>`).join('')}</ul></details>`
+    : '';
+  return `<div class="rh ${kelas}">${isi}${rinci}${tombol}</div>`;
+}
+function perbaruiRiwayatHarga() {
+  document.querySelectorAll('#daftar [data-rh]').forEach(el => {
+    const html = catatanHarga(+el.dataset.rh);
+    if (el.innerHTML !== html) el.innerHTML = html;
+  });
+  const h = HRaktif(), info = $('infoPlg');
+  const sekarang = $('nomor').value.trim();
+  const jumlah = h ? h.nomor.filter(n => n !== sekarang).length : 0;
+  if (!jumlah) { info.hidden = true; return; }
+  const beda = itemHargaBeda().length;
+  info.className = 'info-plg' + (beda ? ' beda' : '');
+  info.innerHTML = `Pelanggan lama: <b>${jumlah} invoice</b> sebelumnya. ` +
+    (beda ? `<b>${beda} item</b> harganya berbeda dari yang pernah diberikan. Cek tanda kuning di Uraian.` : 'Harga item otomatis dibandingkan dengan harga sebelumnya.');
+  info.hidden = false;
+}
+$('daftar').addEventListener('click', e => {
+  const b = e.target.closest('[data-harga-lama]'); if (!b) return;
+  const i = +b.dataset.hargaLama;
+  items[i].h = parseFloat(b.dataset.nilai) || 0;
+  gambarItem(); render();
+});
 
 /* ================= Mulai ================= */
 pilihBawaan();
